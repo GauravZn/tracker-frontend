@@ -343,7 +343,7 @@ function App() {
                     return (
                       <div 
                         key={day.id} 
-                        className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] md:w-[14px] md:h-[14px] rounded-[2px] border transition-all duration-300 hover:scale-150 hover:z-10 ${getHeatmapColor(day.count, false)}`}
+                        className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] md:w-[14px] md:h-[14px] rounded-[2px] border transition-all duration-300 hover:scale-110 hover:z-10 ${getHeatmapColor(day.count, false)}`}
                         /* 🔥 FIX: Added Total Time Typed into the Native Tooltip! + Removed Crosshair Cursor */
                         title={`${day.count} tests (${formatDuration(day.time)}) on ${day.rawDate.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`}
                       />
