@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+body {
+  background-color: #000000;
+  color: #22d3ee;
+  overflow-x: hidden; /* Kills page-level horizontal scrolling */
+}
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080808; 
+  border-left: 1px solid #083344;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #164e63; 
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #06b6d4; 
+}
