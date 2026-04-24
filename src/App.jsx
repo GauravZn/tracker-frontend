@@ -3,27 +3,67 @@ import axios from 'axios';
 import { 
   AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid 
 } from 'recharts';
-import { Terminal, Zap, Target, Activity, Clock, List, ArrowUp, ArrowDown, ChevronDown, Calendar, Trophy } from 'lucide-react';
+import { Sparkles, Zap, Target, Activity, Clock, List, ChevronDown, Calendar, Keyboard, Trophy, Download } from 'lucide-react';
+
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+
+// Precision Helpers
+const formatExact = (val) => Number(val || 0).toFixed(2);
+const formatRounded = (val) => Math.round(val || 0);
+
 function App() {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [timeframe, setTimeframe] = useState('all');
   const [heatmapFilter, setHeatmapFilter] = useState('last12months');
   const [visibleLogs, setVisibleLogs] = useState(10);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
+  // --- Chart Filters ---
+  const [chartMode, setChartMode] = useState('time');
+  const [chartSetting, setChartSetting] = useState('15'); 
+  
+  // --- Personal Bests Filters ---
+  const [pbMode, setPbMode] = useState('time');
+  const [pbSetting, setPbSetting] = useState('15'); 
+
+  // Tooltip State for Heatmap
+  const [heatmapTooltip, setHeatmapTooltip] = useState({ visible: false, x: 0, y: 0, content: null });
+
   useEffect(() => {
     setLoading(true);
-    axios.get(`${API_BASE_URL}/api/history?days=${timeframe}`)
+    axios.get(`${API_BASE_URL}/api/history?days=all`) 
       .then(res => {
         setHistory(res.data);
         setLoading(false);
       })
       .catch(err => console.error("Error fetching data:", err));
-  }, [timeframe]);
+  }, []);
 
-  // --- Helper: Format Seconds into Human Readable Time ---
+  // --- Export CSV Logic ---
+  const exportToCSV = () => {
+    if (!history || history.length === 0) return;
+    const headers = ['timestamp', 'mode', 'mode2', 'wpm', 'acc', 'consistency', 'testDuration'];
+    const csvRows = [];
+    csvRows.push(headers.join(','));
+    
+    const exportData = [...history].reverse();
+    
+    exportData.forEach(row => {
+      const values = headers.map(header => row[header] || '');
+      csvRows.push(values.join(','));
+    });
+    
+    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.setAttribute('hidden', '');
+    a.setAttribute('href', url);
+    a.setAttribute('download', `ZenCommander_Telemetry_${new Date().toISOString().slice(0,10)}.csv`);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const formatDuration = (totalSeconds) => {
     if (!totalSeconds || isNaN(totalSeconds)) return '0s';
     const hrs = Math.floor(totalSeconds / 3600);
@@ -37,19 +77,96 @@ function App() {
     return str.trim();
   };
 
+  // --- Filter Logic for the Chart ---
   const chartData = useMemo(() => {
-    const windowSize = timeframe === '7' ? 1 : timeframe === '30' ? 3 : 10;
-    return history.map((point, index, arr) => {
-      const start = Math.max(0, index - windowSize + 1);
-      const subset = arr.slice(start, index + 1);
-      const avgWpm = subset.reduce((sum, p) => sum + (p.wpm || 0), 0) / subset.length;
-      return { 
-        ...point, 
-        displayWpm: Math.round(avgWpm)
-      };
+    const filteredHistory = history.filter(test => {
+      if (test.mode !== chartMode) return false;
+      if (chartSetting !== 'all' && String(test.mode2) !== chartSetting) return false;
+      return true;
     });
-  }, [history, timeframe]);
 
+    const sortedData = [...filteredHistory].sort((a, b) => a.timestamp - b.timestamp);
+    
+    return sortedData.map(point => ({ 
+      ...point, 
+      displayWpm: formatRounded(point.wpm),
+      displayAcc: formatRounded(point.acc)
+    }));
+  }, [history, chartMode, chartSetting]);
+
+  const availableSettingsForMode = useMemo(() => {
+    const testsForMode = history.filter(t => t.mode === chartMode);
+    const settings = [...new Set(testsForMode.map(t => String(t.mode2)))].filter(Boolean);
+    return settings.sort((a, b) => Number(a) - Number(b)); 
+  }, [history, chartMode]);
+
+  // --- Logic for Personal Bests Section ---
+  const availablePbSettings = useMemo(() => {
+    const testsForMode = history.filter(t => t.mode === pbMode);
+    const settings = [...new Set(testsForMode.map(t => String(t.mode2)))].filter(Boolean);
+    return settings.sort((a, b) => Number(a) - Number(b));
+  }, [history, pbMode]);
+
+  useEffect(() => {
+    if (availablePbSettings.length > 0 && !availablePbSettings.includes(pbSetting)) {
+      setPbSetting(availablePbSettings[0]);
+    }
+  }, [availablePbSettings, pbSetting]);
+
+  const pbStats = useMemo(() => {
+    const tests = history.filter(t => t.mode === pbMode && String(t.mode2) === pbSetting);
+    if (tests.length === 0) return null;
+    
+    let bestSpeedTest = tests[0];
+    let bestAccTest = tests[0];
+    let bestConsTest = tests[0];
+    let sumWpm = 0, sumAcc = 0, sumCons = 0;
+    let validConsCount = 0;
+    
+    tests.forEach(t => {
+      if (t.wpm > bestSpeedTest.wpm) bestSpeedTest = t;
+      if (t.acc > bestAccTest.acc) bestAccTest = t;
+      if (t.consistency && (!bestConsTest.consistency || t.consistency > bestConsTest.consistency)) bestConsTest = t;
+      
+      sumWpm += t.wpm;
+      sumAcc += t.acc;
+      if (t.consistency) {
+         sumCons += t.consistency;
+         validConsCount++;
+      }
+    });
+    
+    return {
+      total: tests.length,
+      bestSpeed: { wpm: bestSpeedTest.wpm, acc: bestSpeedTest.acc, cons: bestSpeedTest.consistency, date: bestSpeedTest.timestamp },
+      bestAcc: { acc: bestAccTest.acc, wpm: bestAccTest.wpm, cons: bestAccTest.consistency, date: bestAccTest.timestamp },
+      bestCons: { cons: bestConsTest.consistency || 0, wpm: bestConsTest.wpm || 0, acc: bestConsTest.acc, date: bestConsTest.timestamp },
+      avgSpeed: sumWpm / tests.length,
+      avgAcc: sumAcc / tests.length,
+      avgCons: validConsCount > 0 ? sumCons / validConsCount : 0
+    };
+  }, [history, pbMode, pbSetting]);
+
+  // --- NEW: Peak Performance Day Ever ---
+  const peakActivityDay = useMemo(() => {
+    if (history.length === 0) return null;
+    const dayMap = {};
+    history.forEach(t => {
+      const d = new Date(t.timestamp);
+      // Format like "23rd Apr 2025"
+      const dateStr = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+      if (!dayMap[dateStr]) dayMap[dateStr] = { tests: 0, time: 0, date: dateStr };
+      dayMap[dateStr].tests += 1;
+      dayMap[dateStr].time += (t.testDuration || 0);
+    });
+    let bestDay = null;
+    Object.values(dayMap).forEach(day => {
+      if (!bestDay || day.time > bestDay.time) bestDay = day;
+    });
+    return bestDay;
+  }, [history]);
+
+  // --- Heatmap Logic ---
   const availableYears = useMemo(() => {
     const years = history.map(t => new Date(t.timestamp).getFullYear());
     return [...new Set(years)].sort((a, b) => b - a);
@@ -61,7 +178,6 @@ function App() {
 
     if (heatmapFilter === 'last12months') {
       end = now;
-      // 🔥 FIX: 11 months prior + current month = exactly 12 months (removes 13th month overflow)
       start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
     } else if (heatmapFilter === 'all') {
       return history;
@@ -77,24 +193,53 @@ function App() {
     });
   }, [history, heatmapFilter]);
 
-  // Duration Specific Stats
   const durationTotal = durationTests.length;
   const durationTotalTime = durationTests.reduce((acc, t) => acc + (t.testDuration || 0), 0);
-  const durationPeakWpm = durationTotal > 0 ? Math.max(...durationTests.map(t => t.wpm || 0)) : 0;
-  const durationPeakAcc = durationTotal > 0 ? Math.max(...durationTests.map(t => t.acc || 0)) : 0;
+  
+  const peakTest = history.reduce((max, test) => (test.wpm || 0) > (max.wpm || 0) ? test : max, history[0] || {});
+  const peakWpmExact = peakTest.wpm || 0;
+  const peakAccExact = peakTest.acc || 0;
+  const peakDur = peakTest.testDuration ? `${formatRounded(peakTest.testDuration)}s` : (peakTest.mode2 ? `[${peakTest.mode2}]` : 'N/A');
+
+  const totalTests = history.length;
+  const allTimeDuration = history.reduce((acc, curr) => acc + (curr.testDuration || 0), 0);
+  
+  const allTimeAvgWpmExact = history.reduce((acc, curr) => acc + (curr.wpm || 0), 0) / (totalTests || 1);
+  const recentTestsForStats = history.slice(-20);
+  const recentAvgWpmExact = recentTestsForStats.reduce((acc, curr) => acc + (curr.wpm || 0), 0) / (recentTestsForStats.length || 1);
+  const recentAvgAccExact = recentTestsForStats.reduce((acc, curr) => acc + (curr.acc || 0), 0) / (recentTestsForStats.length || 1);
+  
+  const wpmDeltaExact = recentAvgWpmExact - allTimeAvgWpmExact;
+  const isWpmUp = wpmDeltaExact >= 0;
 
   const heatmapMonths = useMemo(() => {
     if (history.length === 0) return [];
     
     const counts = {};
     const times = {};
+    const weeklyBests = new Set();
+    const weekMap = {};
     
     durationTests.forEach(t => {
       const d = new Date(t.timestamp);
-      const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const dateStr = `${year}-${month}-${day}`;
+      
       counts[dateStr] = (counts[dateStr] || 0) + 1;
-      times[dateStr] = (times[dateStr] || 0) + (t.testDuration || 0); // Accumulate daily time
+      times[dateStr] = (times[dateStr] || 0) + (t.testDuration || 0);
+
+      const weekStart = new Date(d);
+      weekStart.setDate(d.getDate() - d.getDay());
+      const weekKey = weekStart.toDateString();
+
+      if (!weekMap[weekKey] || t.wpm > weekMap[weekKey].wpm) {
+        weekMap[weekKey] = { wpm: t.wpm, dateStr };
+      }
     });
+
+    Object.values(weekMap).forEach(best => weeklyBests.add(best.dateStr));
 
     let start, end;
     const now = new Date();
@@ -140,7 +285,8 @@ function App() {
           id: dateStr,
           rawDate: new Date(year, monthIndex, d),
           count: counts[dateStr] || 0,
-          time: times[dateStr] || 0
+          time: times[dateStr] || 0,
+          isBestOfWeek: weeklyBests.has(dateStr) 
         });
       }
 
@@ -159,11 +305,11 @@ function App() {
 
   const getHeatmapColor = (count, isPadding) => {
     if (isPadding) return 'bg-transparent border-transparent'; 
-    if (count === 0) return 'bg-transparent border-cyan-800/80'; 
-    if (count < 5) return 'bg-cyan-900 border-cyan-800 hover:border-cyan-400';
-    if (count < 15) return 'bg-cyan-700 border-cyan-500 hover:border-cyan-300';
-    if (count < 30) return 'bg-cyan-500 border-cyan-300 hover:border-white';
-    return 'bg-cyan-300 border-cyan-100 shadow-[0_0_10px_rgba(103,232,249,0.8)] hover:bg-white hover:border-white';
+    if (count === 0) return 'bg-slate-800/40 border-slate-700/50'; 
+    if (count < 5) return 'bg-emerald-700 border-emerald-600 hover:border-emerald-400';
+    if (count < 15) return 'bg-emerald-500 border-emerald-400 hover:border-emerald-200';
+    if (count < 30) return 'bg-emerald-400 border-emerald-300 hover:border-white';
+    return 'bg-emerald-300 border-emerald-100 hover:bg-white hover:border-white';
   };
 
   const selectHeatmapFilter = (val) => {
@@ -171,42 +317,45 @@ function App() {
     setIsDropdownOpen(false);
   };
 
+  const handleHeatmapMouseEnter = (e, day) => {
+    if (day.isPadding || day.count === 0) return;
+    
+    const rect = e.target.getBoundingClientRect();
+    setHeatmapTooltip({
+      visible: true,
+      x: rect.left + window.scrollX + (rect.width / 2),
+      y: rect.top + window.scrollY - 8,
+      content: {
+        date: day.rawDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+        count: day.count,
+        time: formatDuration(day.time)
+      }
+    });
+  };
+
+  const handleHeatmapMouseLeave = () => {
+    setHeatmapTooltip({ ...heatmapTooltip, visible: false });
+  };
+
   if (loading && history.length === 0) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center font-mono text-cyan-400 animate-pulse gap-2">
-        <Terminal size={24} /> <span>FETCHING_TELEMETRY...</span>
+      <div className="min-h-screen bg-[#0f172a] flex items-center justify-center font-sans text-slate-400 animate-pulse gap-3">
+        <Sparkles size={24} className="text-emerald-400" /> <span className="text-lg font-medium">Gathering your typing history...</span>
       </div>
     );
   }
-
-  // --- STATS ENGINE ---
-  const totalTests = history.length;
-  const allTimeDuration = history.reduce((acc, curr) => acc + (curr.testDuration || 0), 0);
-  
-  const peakTest = history.reduce((max, test) => (test.wpm || 0) > (max.wpm || 0) ? test : max, history[0] || {});
-  const peakWpm = peakTest.wpm || 0;
-  const peakAcc = peakTest.acc || 0;
-  const peakDur = peakTest.testDuration ? `${Math.round(peakTest.testDuration)}s` : (peakTest.mode2 ? `[${peakTest.mode2}]` : 'N/A');
-
-  const allTimeAvgWpm = Math.round(history.reduce((acc, curr) => acc + (curr.wpm || 0), 0) / (totalTests || 1));
-  const recentTestsForStats = history.slice(-20);
-  const recentAvgWpm = Math.round(recentTestsForStats.reduce((acc, curr) => acc + (curr.wpm || 0), 0) / (recentTestsForStats.length || 1));
-  const recentAvgAcc = Math.round(recentTestsForStats.reduce((acc, curr) => acc + (curr.acc || 0), 0) / (recentTestsForStats.length || 1));
-  
-  const wpmDelta = recentAvgWpm - allTimeAvgWpm;
-  const isWpmUp = wpmDelta >= 0;
 
   const displayedLogs = [...history].reverse().slice(0, visibleLogs);
 
   const CustomChartTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
-      const rawPoint = history.find(p => p.timestamp === payload[0].payload.timestamp);
+      const rawPoint = chartData.find(p => p.timestamp === payload[0].payload.timestamp);
       return (
-        <div className="bg-black/95 border border-cyan-500 p-4 rounded-lg shadow-[0_0_15px_rgba(6,182,212,0.3)] font-mono z-50">
-          <p className="text-cyan-600 text-xs mb-2">{new Date(label).toLocaleString('en-GB')}</p>
+        <div className="bg-slate-800 border border-slate-700 p-4 rounded-2xl shadow-xl font-sans z-50">
+          <p className="text-slate-400 text-xs mb-2 font-medium">{new Date(label).toLocaleString('en-GB')}</p>
           <div className="flex flex-col gap-1">
-            <p className="text-cyan-300 font-bold">Trend Value: <span className="text-white">{payload[0].value} WPM</span></p>
-            {timeframe !== '7' && <p className="text-cyan-600 text-xs">Raw Score: {rawPoint?.wpm} WPM</p>}
+            <p className="text-emerald-400 font-bold text-lg">WPM: <span className="text-white">{payload[0].value}</span></p>
+            <p className="text-slate-400 font-medium text-sm">Accuracy: <span className="text-slate-200">{rawPoint?.displayAcc}%</span></p>
           </div>
         </div>
       );
@@ -215,94 +364,130 @@ function App() {
   };
 
   return (
-    <div className="min-h-screen bg-black text-cyan-400 p-4 sm:p-6 md:p-10 font-mono selection:bg-cyan-900 selection:text-white pb-20 overflow-x-hidden">
+    <div className="min-h-screen bg-[#0f172a] text-slate-200 p-4 sm:p-6 md:p-10 font-sans selection:bg-emerald-500/30 selection:text-emerald-100 pb-20 overflow-x-hidden">
       
-      <header className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-8 border-b border-cyan-900/50 pb-6 gap-4">
+      {/* Clean, One-Line Tooltip for Heatmap */}
+      {heatmapTooltip.visible && (
+        <div 
+          className="absolute z-50 pointer-events-none bg-slate-800 border border-slate-700 px-4 py-2.5 rounded-xl shadow-2xl flex flex-col items-center gap-1 transition-opacity duration-150 -translate-x-1/2 -translate-y-full"
+          style={{ top: `${heatmapTooltip.y}px`, left: `${heatmapTooltip.x}px` }}
+        >
+          <span className="text-slate-300 text-sm font-medium whitespace-nowrap">
+             <span className="text-emerald-400 font-bold">{heatmapTooltip.content.count} tests</span> ({heatmapTooltip.content.time}) on {heatmapTooltip.content.date}
+          </span>
+          <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[8px] border-t-slate-700"></div>
+          <div className="absolute -bottom-[7px] left-1/2 -translate-x-1/2 w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[7px] border-t-slate-800"></div>
+        </div>
+      )}
+
+      {/* --- HEADER --- */}
+      <header className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-10 pb-6 gap-4">
         <div className="flex items-center gap-4 group cursor-default">
-          <div className="p-3 bg-cyan-950/30 rounded-lg border border-cyan-900/50 transition-all duration-300 group-hover:bg-cyan-900/40 group-hover:border-cyan-500/50 group-hover:shadow-[0_0_15px_rgba(6,182,212,0.2)]">
-            <Terminal size={28} className="text-cyan-400 group-hover:text-cyan-300 transition-colors" />
+          <div className="p-3.5 bg-slate-800/80 rounded-2xl border border-slate-700 transition-all duration-300 group-hover:bg-slate-700 group-hover:shadow-[0_0_20px_rgba(52,211,153,0.15)] group-hover:border-emerald-500/30">
+            <Sparkles size={28} className="text-emerald-400" strokeWidth={2.5} />
           </div>
           <div>
-            <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-white group-hover:text-cyan-50 transition-colors">ZEN_COMMANDER</h1>
-            <p className="text-cyan-700 text-xs sm:text-sm tracking-widest mt-1">TYPING_TELEMETRY_SYSTEM</p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">Welcome, Gaurav.</h1>
+            <p className="text-slate-400 text-sm font-medium mt-1">Typing Analytics Dashboard</p>
           </div>
         </div>
+        
+        {/* EXPORT CSV BUTTON */}
+        <button 
+          onClick={exportToCSV} 
+          className="flex items-center gap-2 px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold rounded-xl border border-slate-600 transition-all shadow-sm hover:shadow-lg hover:border-emerald-500/50"
+        >
+          <Download size={18} className="text-emerald-400" /> Export CSV
+        </button>
       </header>
 
-      {/* Expanded Grid for Total Time */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 mb-8">
-        <div className="col-span-1 sm:col-span-2 bg-gradient-to-br from-cyan-950/40 to-black border border-cyan-800/50 p-6 rounded-xl relative overflow-hidden group transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_0_20px_rgba(6,182,212,0.15)] hover:border-cyan-500/50 cursor-default flex flex-col justify-between">
-          <h2 className="text-xs text-cyan-600 font-semibold tracking-wider flex items-center gap-2 mb-2 group-hover:text-cyan-400 transition-colors">
-            <Zap size={14} /> PEAK_PERFORMANCE
-          </h2>
-          <div className="flex items-baseline gap-2 mb-3">
-            <p className="text-5xl sm:text-6xl font-black text-white">{peakWpm}</p>
-            <span className="text-cyan-600 font-bold">WPM</span>
-          </div>
-          <div className="flex items-center gap-4 border-t border-cyan-900/50 pt-3">
-            <span className="text-xs text-cyan-700 tracking-widest">ACC: <span className="text-cyan-300 font-bold">{peakAcc}%</span></span>
-            <span className="text-xs text-cyan-700 tracking-widest">DUR: <span className="text-cyan-300 font-bold">{peakDur}</span></span>
-          </div>
-        </div>
-        
-        <div className="bg-black border border-cyan-900/50 p-5 rounded-xl flex flex-col justify-between group transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_0_15px_rgba(6,182,212,0.1)] hover:border-cyan-600/50 cursor-default">
-          <h2 className="text-xs text-cyan-700 flex items-center gap-2 group-hover:text-cyan-500 transition-colors">
-            <Activity size={14} /> CURRENT_FORM
-          </h2>
-          <div>
-            <div className="flex items-baseline gap-2">
-              <p className="text-3xl font-bold text-cyan-100 group-hover:text-white transition-colors">{recentAvgWpm}</p>
-              <span className="text-sm text-cyan-800">WPM</span>
+      {/* --- PERFECTLY ALIGNED STATS GRID --- */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5 mb-10 items-stretch">
+        <StatCard 
+          title="Peak Speed" 
+          icon={Zap} 
+          value={formatRounded(peakWpmExact)} 
+          exactStr={`${formatExact(peakWpmExact)} wpm`}
+          unit="wpm" 
+          colSpan="col-span-1 sm:col-span-2"
+          footer={
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 w-full">
+              <span className="text-sm text-slate-400 font-medium">
+                Accuracy: <span className="text-emerald-400 font-bold cursor-help" title={`${formatExact(peakAccExact)}%`}>{formatRounded(peakAccExact)}%</span>
+              </span>
+              <span className="text-sm text-slate-400 font-medium">
+                Duration: <span className="text-emerald-400 font-bold">{peakDur}</span>
+              </span>
             </div>
-            <div className="mt-2 text-[10px] sm:text-xs text-cyan-700 tracking-wide font-semibold">
-              VS BASELINE: <span className={isWpmUp ? 'text-green-400' : 'text-red-400'}>{wpmDelta > 0 ? '+' : ''}{wpmDelta} WPM</span>
+          } 
+        />
+        
+        <StatCard 
+          title="Current Speed" 
+          icon={Activity} 
+          value={formatRounded(recentAvgWpmExact)} 
+          exactStr={`${formatExact(recentAvgWpmExact)} wpm`}
+          unit="wpm" 
+          footer={
+            <div className="text-sm text-slate-400 font-medium w-full">
+              vs Baseline: <span className={`${isWpmUp ? 'text-emerald-400' : 'text-rose-400'} font-bold cursor-help`} title={`${wpmDeltaExact > 0 ? '+' : ''}${formatExact(wpmDeltaExact)} wpm`}>
+                {wpmDeltaExact > 0 ? '+' : ''}{formatRounded(wpmDeltaExact)} wpm
+              </span>
             </div>
-          </div>
-        </div>
+          } 
+        />
         
-        <div className="bg-black border border-cyan-900/50 p-5 rounded-xl flex flex-col justify-between group transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_0_15px_rgba(6,182,212,0.1)] hover:border-cyan-600/50 cursor-default">
-          <h2 className="text-xs text-cyan-700 flex items-center gap-2 group-hover:text-cyan-500 transition-colors"><Target size={14} /> RECENT_ACCURACY</h2>
-          <p className="text-3xl font-bold text-cyan-100 group-hover:text-white transition-colors">{recentAvgAcc}%</p>
-        </div>
+        <StatCard 
+          title="Recent Accuracy" 
+          icon={Target} 
+          value={formatRounded(recentAvgAccExact)} 
+          exactStr={`${formatExact(recentAvgAccExact)}%`}
+          unit="%" 
+        />
         
-        <div className="bg-black border border-cyan-900/50 p-5 rounded-xl flex flex-col justify-between group transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_0_15px_rgba(6,182,212,0.1)] hover:border-cyan-600/50 cursor-default">
-          <h2 className="text-xs text-cyan-700 flex items-center gap-2 group-hover:text-cyan-500 transition-colors"><Activity size={14} /> ALL_TIME_BASELINE</h2>
-          <p className="text-3xl font-bold text-cyan-800 group-hover:text-cyan-600 transition-colors">{allTimeAvgWpm} <span className="text-sm font-normal">WPM</span></p>
-        </div>
+        <StatCard 
+          title="All-Time Avg" 
+          icon={Activity} 
+          value={formatRounded(allTimeAvgWpmExact)} 
+          exactStr={`${formatExact(allTimeAvgWpmExact)} wpm`}
+          unit="wpm" 
+        />
 
-        {/* 🔥 NEW ALL-TIME TIME CARD 🔥 */}
-        <div className="bg-black border border-cyan-900/50 p-5 rounded-xl flex flex-col justify-between group transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_0_15px_rgba(6,182,212,0.1)] hover:border-cyan-600/50 cursor-default">
-          <h2 className="text-xs text-cyan-700 flex items-center gap-2 group-hover:text-cyan-500 transition-colors"><Clock size={14} /> TOTAL_TIME_TYPED</h2>
-          <p className="text-2xl font-bold text-cyan-800 group-hover:text-cyan-600 transition-colors">{formatDuration(allTimeDuration)}</p>
-        </div>
+        <StatCard 
+          title="Time Typed" 
+          icon={Clock} 
+          value={formatDuration(allTimeDuration)} 
+          exactStr={`${allTimeDuration} total seconds`}
+        />
       </div>
 
-      <div className="bg-black border border-cyan-900/50 p-4 sm:p-6 rounded-xl mb-8 transition-all duration-300 hover:border-cyan-800/80 hover:shadow-[0_0_30px_rgba(6,182,212,0.03)]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-4">
-          <h2 className="text-sm font-semibold tracking-widest text-cyan-600 flex items-center gap-2">
-            <Calendar size={16} /> ACTIVITY_MATRIX
+      {/* --- ACTIVITY CALENDAR --- */}
+      <div className="bg-slate-800/40 border border-slate-700/50 p-6 sm:p-8 rounded-3xl mb-10 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 gap-4">
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <Calendar size={20} className="text-emerald-400" /> Activity Calendar
           </h2>
           
           <div className="relative z-20 w-full sm:w-auto">
             <button 
               onClick={() => setIsDropdownOpen(!isDropdownOpen)}
               onBlur={() => setTimeout(() => setIsDropdownOpen(false), 200)} 
-              className="flex items-center justify-between w-full sm:w-48 bg-black border border-cyan-900 text-cyan-400 text-xs font-semibold tracking-widest rounded-md px-4 py-2 hover:border-cyan-500 hover:bg-cyan-950/30 transition-all focus:outline-none"
+              className="flex items-center justify-between w-full sm:w-48 bg-slate-800 border border-slate-600 text-slate-200 text-sm font-medium rounded-xl px-4 py-2.5 hover:border-emerald-400 transition-all focus:outline-none"
             >
-              {heatmapFilter === 'last12months' ? 'LAST 12 MONTHS' : heatmapFilter === 'all' ? 'ALL TIME' : heatmapFilter}
-              <ChevronDown size={14} className={`text-cyan-600 transition-transform duration-200 ${isDropdownOpen ? 'rotate-180' : ''}`} />
+              {heatmapFilter === 'last12months' ? 'Last 12 Months' : heatmapFilter === 'all' ? 'All Time' : heatmapFilter}
+              <ChevronDown size={16} className={`text-slate-400 transition-transform duration-200 ${isDropdownOpen ? 'rotate-180' : ''}`} />
             </button>
             
             {isDropdownOpen && (
-              <div className="absolute right-0 sm:right-auto mt-2 w-full sm:w-48 bg-black border border-cyan-900 rounded-md shadow-[0_0_20px_rgba(0,0,0,0.9)] overflow-hidden">
-                <button onMouseDown={() => selectHeatmapFilter('last12months')} className="w-full text-left px-4 py-3 text-xs tracking-widest text-cyan-400 hover:bg-cyan-900 hover:text-white transition-colors">
-                  LAST 12 MONTHS
+              <div className="absolute right-0 sm:right-auto mt-2 w-full sm:w-48 bg-slate-800 border border-slate-600 rounded-xl shadow-2xl overflow-hidden py-1">
+                <button onMouseDown={() => selectHeatmapFilter('last12months')} className="w-full text-left px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 hover:text-emerald-300 transition-colors">
+                  Last 12 Months
                 </button>
-                <button onMouseDown={() => selectHeatmapFilter('all')} className="w-full text-left px-4 py-3 text-xs tracking-widest text-cyan-400 hover:bg-cyan-900 hover:text-white transition-colors border-t border-cyan-900/50">
-                  ALL TIME
+                <button onMouseDown={() => selectHeatmapFilter('all')} className="w-full text-left px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 hover:text-emerald-300 transition-colors border-t border-slate-700/50">
+                  All Time
                 </button>
                 {availableYears.map(year => (
-                  <button key={year} onMouseDown={() => selectHeatmapFilter(year.toString())} className="w-full text-left px-4 py-3 text-xs tracking-widest text-cyan-400 hover:bg-cyan-900 hover:text-white transition-colors border-t border-cyan-900/50">
+                  <button key={year} onMouseDown={() => selectHeatmapFilter(year.toString())} className="w-full text-left px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 hover:text-emerald-300 transition-colors border-t border-slate-700/50">
                     {year}
                   </button>
                 ))}
@@ -311,130 +496,292 @@ function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 sm:gap-3 mb-6">
-          <div className="bg-cyan-950/20 px-3 py-2 rounded-md border border-cyan-900/40 flex items-center gap-2 shadow-inner">
-            <span className="text-cyan-700 text-[10px] sm:text-xs tracking-widest">TESTS:</span>
-            <span className="text-cyan-100 font-bold text-xs sm:text-sm">{durationTotal}</span>
+        <div className="flex flex-wrap gap-3 mb-8">
+          {peakActivityDay && (
+            <div className="bg-slate-800/80 px-4 py-2 rounded-xl border border-slate-700 flex items-center gap-2">
+              <span className="text-slate-400 font-medium text-sm">Peak Day Ever:</span>
+              <span className="text-emerald-400 font-bold text-sm">{peakActivityDay.date}</span>
+              <span className="text-slate-300 font-medium text-sm ml-1">({formatDuration(peakActivityDay.time)}, {peakActivityDay.tests} tests)</span>
+            </div>
+          )}
+          <div className="bg-slate-800/80 px-4 py-2 rounded-xl border border-slate-700 flex items-center gap-2">
+            <span className="text-slate-400 font-medium text-sm">Total Tests:</span>
+            <span className="text-white font-bold text-sm">{durationTotal}</span>
           </div>
-          {/* 🔥 NEW DURATION BANNER (Dynamic to Matrix Range) 🔥 */}
-          <div className="bg-cyan-950/20 px-3 py-2 rounded-md border border-cyan-900/40 flex items-center gap-2 shadow-inner">
-            <span className="text-cyan-700 text-[10px] sm:text-xs tracking-widest">TIME:</span>
-            <span className="text-cyan-300 font-bold text-xs sm:text-sm">{formatDuration(durationTotalTime)}</span>
-          </div>
-          <div className="bg-cyan-950/20 px-3 py-2 rounded-md border border-cyan-900/40 flex items-center gap-2 shadow-inner">
-            <span className="text-cyan-700 text-[10px] sm:text-xs tracking-widest">PEAK:</span>
-            <span className="text-cyan-300 font-bold text-xs sm:text-sm">{durationPeakWpm}</span>
-          </div>
-          <div className="bg-cyan-950/20 px-3 py-2 rounded-md border border-cyan-900/40 flex items-center gap-2 shadow-inner">
-            <span className="text-cyan-700 text-[10px] sm:text-xs tracking-widest">ACC:</span>
-            <span className="text-cyan-300 font-bold text-xs sm:text-sm">{durationPeakAcc}%</span>
+          <div className="bg-slate-800/80 px-4 py-2 rounded-xl border border-slate-700 flex items-center gap-2">
+            <span className="text-slate-400 font-medium text-sm">Time:</span>
+            <span className="text-emerald-400 font-bold text-sm">{formatDuration(durationTotalTime)}</span>
           </div>
         </div>
         
-        <div className={`w-full pb-4 pt-4 ${heatmapFilter !== 'all' ? 'overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:\'none\'] [scrollbar-width:\'none\']' : ''}`}>
-          <div className={`flex gap-x-6 sm:gap-x-8 gap-y-10 ${heatmapFilter === 'all' ? 'flex-wrap' : 'flex-nowrap min-w-max pr-4'}`}>
+        {/* NO HORIZONTAL SCROLL */}
+        <div className="w-full pb-4 pt-4 overflow-hidden">
+          <div className="flex flex-wrap justify-center gap-x-3 sm:gap-x-4 gap-y-8">
             {heatmapMonths.map((month) => (
-              <div key={month.id} className="flex flex-col gap-2">
-                <div className="grid grid-rows-7 grid-flow-col gap-[3px] sm:gap-1">
+              <div key={month.id} className="flex flex-col gap-2.5">
+                <div className="grid grid-rows-7 grid-flow-col gap-1 sm:gap-1.5">
                   {month.days.map((day) => {
                     if (day.isPadding) {
-                      return <div key={day.id} className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] md:w-[14px] md:h-[14px] rounded-[2px] border ${getHeatmapColor(0, true)}`} />;
+                      return <div key={day.id} className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-md border ${getHeatmapColor(0, true)}`} />;
                     }
+                    
+                    // The subtle "Aura" effect without the harsh white border
+                    const auraClass = day.isBestOfWeek ? 'shadow-[0_0_8px_rgba(52,211,153,0.5)] border-emerald-400/30 scale-110 z-10' : '';
+
                     return (
                       <div 
                         key={day.id} 
-                        className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] md:w-[14px] md:h-[14px] rounded-[2px] border transition-all duration-300 hover:scale-110 hover:z-10 ${getHeatmapColor(day.count, false)}`}
-                        /* 🔥 FIX: Added Total Time Typed into the Native Tooltip! + Removed Crosshair Cursor */
-                        title={`${day.count} tests (${formatDuration(day.time)}) on ${day.rawDate.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`}
+                        className={`w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[4px] border transition-all duration-300 hover:scale-125 hover:z-20 cursor-pointer ${getHeatmapColor(day.count, false)} ${auraClass}`}
+                        onMouseEnter={(e) => handleHeatmapMouseEnter(e, day)}
+                        onMouseLeave={handleHeatmapMouseLeave}
                       />
                     );
                   })}
                 </div>
-                <span className="text-cyan-800 text-[10px] sm:text-xs text-center font-semibold tracking-widest">{month.label}</span>
+                <span className="text-slate-400 text-[10px] sm:text-xs text-center font-medium">{month.label}</span>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[10px] sm:text-xs text-cyan-800 mt-6 justify-end">
+        <div className="flex items-center gap-2.5 text-xs font-medium text-slate-400 mt-6 justify-center sm:justify-end">
           <span>Less</span>
-          <div className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[2px] bg-transparent border border-cyan-800/80" />
-          <div className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[2px] bg-cyan-900 border border-cyan-800" />
-          <div className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[2px] bg-cyan-700 border border-cyan-600" />
-          <div className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[2px] bg-cyan-500 border border-cyan-400" />
-          <div className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] rounded-[2px] bg-cyan-300 border border-cyan-200" />
+          <div className="w-3.5 h-3.5 rounded-md bg-slate-800/40 border border-slate-700/50" />
+          <div className="w-3.5 h-3.5 rounded-md bg-emerald-700 border border-emerald-600" />
+          <div className="w-3.5 h-3.5 rounded-md bg-emerald-500 border border-emerald-400" />
+          <div className="w-3.5 h-3.5 rounded-md bg-emerald-400 border border-emerald-300" />
+          <div className="w-3.5 h-3.5 rounded-md bg-emerald-300 border border-emerald-100" />
           <span>More</span>
         </div>
       </div>
 
-      <div className="bg-black border border-cyan-900/50 p-4 sm:p-6 rounded-xl h-[350px] sm:h-[400px] relative overflow-hidden mb-8 transition-all duration-300 hover:border-cyan-800/80 hover:shadow-[0_0_30px_rgba(6,182,212,0.03)]">
-        <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-cyan-500 to-transparent opacity-20"></div>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-4">
-          <h2 className="text-sm font-semibold tracking-widest text-cyan-600 flex items-center gap-2">
-            <Activity size={16} /> VELOCITY_TRENDS 
-            <span className="hidden sm:inline">
-              {timeframe === '7' ? '(RAW DATA)' : timeframe === '30' ? '(LIGHT SMOOTHING)' : '(10-TEST MOVING AVG)'}
-            </span>
+      {/* --- PERSONAL BESTS & AVERAGES BY SETTING --- */}
+      <div className="bg-slate-800/40 border border-slate-700/50 p-6 sm:p-8 rounded-3xl mb-10 shadow-sm flex flex-col">
+        
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 gap-4">
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <Trophy size={20} className="text-emerald-400" /> Personal Bests & Averages
           </h2>
-          <div className="flex items-center bg-cyan-950/20 p-1 rounded-lg border border-cyan-900/30 w-full sm:w-auto justify-between">
-            <button onClick={() => setTimeframe('7')} className={`px-3 sm:px-4 py-1.5 text-xs rounded-md transition-all ${timeframe === '7' ? 'bg-cyan-900 text-white shadow-md' : 'text-cyan-700 hover:text-cyan-300 hover:bg-cyan-950/50'}`}>7D</button>
-            <button onClick={() => setTimeframe('30')} className={`px-3 sm:px-4 py-1.5 text-xs rounded-md transition-all ${timeframe === '30' ? 'bg-cyan-900 text-white shadow-md' : 'text-cyan-700 hover:text-cyan-300 hover:bg-cyan-950/50'}`}>30D</button>
-            <button onClick={() => setTimeframe('all')} className={`px-3 sm:px-4 py-1.5 text-xs rounded-md transition-all ${timeframe === 'all' ? 'bg-cyan-900 text-white shadow-md' : 'text-cyan-700 hover:text-cyan-300 hover:bg-cyan-950/50'}`}>ALL</button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 mb-8 border-b border-slate-700/50 pb-6">
+          <div className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700">
+            {['time', 'words', 'quote', 'custom'].map(mode => (
+              <button 
+                key={mode}
+                onClick={() => setPbMode(mode)} 
+                className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all capitalize ${pbMode === mode ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-8 w-px bg-slate-700 hidden sm:block mx-2"></div>
+
+          <div className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700 overflow-x-auto max-w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:'none']">
+            {availablePbSettings.map(setting => (
+              <button 
+                key={setting}
+                onClick={() => setPbSetting(setting)} 
+                className={`px-3 py-2 text-sm font-semibold rounded-lg transition-all whitespace-nowrap ${pbSetting === setting ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                {setting}
+              </button>
+            ))}
           </div>
         </div>
-        
-        <ResponsiveContainer width="100%" height="80%">
-          <AreaChart data={chartData} margin={{ top: 10, right: 0, bottom: 0, left: -25 }}>
-            <defs>
-              <linearGradient id="colorWpm" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.4}/>
-                <stop offset="95%" stopColor="#22d3ee" stopOpacity={0}/>
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="#083344" vertical={false} />
-            <XAxis dataKey="timestamp" tickFormatter={(unixTime) => new Date(unixTime).toLocaleDateString('en-GB')} stroke="#0e7490" tick={{fill: '#0e7490', fontSize: 10}} axisLine={false} tickLine={false} dy={10} minTickGap={40} />
-            <YAxis stroke="#0e7490" tick={{fill: '#0e7490', fontSize: 10}} axisLine={false} tickLine={false} />
-            <Tooltip content={<CustomChartTooltip />} cursor={{ stroke: '#22d3ee', strokeWidth: 1, strokeDasharray: '4 4' }} />
-            <Area type="monotone" dataKey="displayWpm" stroke="#22d3ee" strokeWidth={timeframe === '7' ? 2 : 3} fillOpacity={1} fill="url(#colorWpm)" activeDot={{ r: 6, fill: '#000', stroke: '#22d3ee', strokeWidth: 2 }} />
-          </AreaChart>
-        </ResponsiveContainer>
+
+        {/* Detailed Stats Grid for the selected setting */}
+        {pbStats ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {/* Best Speed - Human Readable Footer */}
+            <div className="bg-slate-800/60 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800 transition-colors flex flex-col justify-between">
+              <div>
+                <div className="text-slate-400 text-sm font-semibold mb-3">Best Speed</div>
+                <div className="text-4xl font-extrabold text-white mb-2 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.bestSpeed.wpm)} wpm`}>
+                  {formatRounded(pbStats.bestSpeed.wpm)} <span className="text-emerald-400 text-xl font-semibold">wpm</span>
+                </div>
+              </div>
+              <div className="mt-4 pt-4 border-t border-slate-700/50 text-slate-400 text-sm font-medium leading-relaxed">
+                with <span className="text-white font-bold">{formatRounded(pbStats.bestSpeed.acc)}%</span> accuracy on <span className="text-slate-200">{new Date(pbStats.bestSpeed.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>.
+              </div>
+            </div>
+
+            {/* Best Accuracy - Human Readable Footer */}
+            <div className="bg-slate-800/60 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800 transition-colors flex flex-col justify-between">
+              <div>
+                <div className="text-slate-400 text-sm font-semibold mb-3">Best Accuracy</div>
+                <div className="text-4xl font-extrabold text-white mb-2 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.bestAcc.acc)}%`}>
+                  {formatRounded(pbStats.bestAcc.acc)} <span className="text-slate-400 text-2xl font-semibold">%</span>
+                </div>
+              </div>
+              <div className="mt-4 pt-4 border-t border-slate-700/50 text-slate-400 text-sm font-medium leading-relaxed">
+                at <span className="text-white font-bold">{formatRounded(pbStats.bestAcc.wpm)} wpm</span> on <span className="text-slate-200">{new Date(pbStats.bestAcc.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>.
+              </div>
+            </div>
+
+            {/* Best Consistency - Human Readable Footer */}
+            <div className="bg-slate-800/60 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800 transition-colors flex flex-col justify-between">
+              <div>
+                <div className="text-slate-400 text-sm font-semibold mb-3">Best Consistency</div>
+                <div className="text-4xl font-extrabold text-white mb-2 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.bestCons.cons)}%`}>
+                  {formatRounded(pbStats.bestCons.cons)} <span className="text-slate-400 text-2xl font-semibold">%</span>
+                </div>
+              </div>
+              <div className="mt-4 pt-4 border-t border-slate-700/50 text-slate-400 text-sm font-medium leading-relaxed">
+                at <span className="text-white font-bold">{formatRounded(pbStats.bestCons.wpm)} wpm</span> on <span className="text-slate-200">{new Date(pbStats.bestCons.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>.
+              </div>
+            </div>
+
+            {/* Average Speed */}
+            <div className="bg-slate-800/30 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800/50 transition-colors">
+              <div className="text-slate-400 text-sm font-semibold mb-3">Average Speed</div>
+              <div className="text-3xl font-extrabold text-slate-200 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.avgSpeed)} wpm`}>
+                {formatRounded(pbStats.avgSpeed)} <span className="text-emerald-400 text-lg font-semibold">wpm</span>
+              </div>
+            </div>
+
+            {/* Average Accuracy */}
+            <div className="bg-slate-800/30 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800/50 transition-colors">
+              <div className="text-slate-400 text-sm font-semibold mb-3">Average Accuracy</div>
+              <div className="text-3xl font-extrabold text-slate-200 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.avgAcc)}%`}>
+                {formatRounded(pbStats.avgAcc)} <span className="text-slate-500 text-xl font-semibold">%</span>
+              </div>
+            </div>
+
+            {/* Average Consistency */}
+            <div className="bg-slate-800/30 p-6 rounded-3xl border border-slate-700/50 hover:bg-slate-800/50 transition-colors">
+              <div className="text-slate-400 text-sm font-semibold mb-3">Average Consistency</div>
+              <div className="text-3xl font-extrabold text-slate-200 tracking-tight cursor-help w-fit" title={`${formatExact(pbStats.avgCons)}%`}>
+                {formatRounded(pbStats.avgCons)} <span className="text-slate-500 text-xl font-semibold">%</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="w-full min-h-[200px] flex flex-col items-center justify-center text-slate-500 font-medium">
+            <Target size={32} className="mb-3 opacity-20" />
+            <p>No tests found for {pbMode} {pbSetting !== 'all' ? `(${pbSetting})` : ''}</p>
+          </div>
+        )}
       </div>
 
-      <div className="bg-black border border-cyan-900/50 rounded-xl overflow-hidden transition-all duration-300 hover:border-cyan-800/80 hover:shadow-[0_0_30px_rgba(6,182,212,0.03)]">
-        <div className="bg-cyan-950/20 p-4 border-b border-cyan-900/50 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <List size={16} className="text-cyan-600"/>
-            <h2 className="text-sm font-semibold tracking-widest text-cyan-600">TEST_LOGS</h2>
+      {/* --- SPEED TRENDS CHART --- */}
+      <div className="bg-slate-800/40 border border-slate-700/50 p-6 sm:p-8 rounded-3xl h-[500px] sm:h-[550px] relative overflow-hidden mb-10 shadow-sm flex flex-col">
+        <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-emerald-500 to-transparent opacity-30"></div>
+        
+        {/* Top Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-4">
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <Activity size={20} className="text-emerald-400" /> Speed Trends 
+          </h2>
+        </div>
+
+        {/* Filters */}
+        <div className="flex flex-wrap items-center gap-3 mb-8 border-b border-slate-700/50 pb-6">
+          <div className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700">
+            {['time', 'words', 'quote', 'custom'].map(mode => (
+              <button 
+                key={mode}
+                onClick={() => {
+                  setChartMode(mode);
+                  setChartSetting('all');
+                }} 
+                className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all capitalize ${chartMode === mode ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                {mode}
+              </button>
+            ))}
           </div>
-          <span className="text-xs text-cyan-800">SHOWING {displayedLogs.length} OF {totalTests}</span>
+
+          <div className="h-8 w-px bg-slate-700 hidden sm:block mx-2"></div>
+
+          <div className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700 overflow-x-auto max-w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:'none']">
+            <button 
+              onClick={() => setChartSetting('all')} 
+              className={`px-3 py-2 text-sm font-semibold rounded-lg transition-all ${chartSetting === 'all' ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              all
+            </button>
+            {availableSettingsForMode.map(setting => (
+              <button 
+                key={setting}
+                onClick={() => setChartSetting(setting)} 
+                className={`px-3 py-2 text-sm font-semibold rounded-lg transition-all whitespace-nowrap ${chartSetting === setting ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                {setting}
+              </button>
+            ))}
+          </div>
         </div>
         
-        <div className="divide-y divide-cyan-900/30">
+        <div className="flex-1 w-full min-h-[300px]">
+          {chartData.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 10, right: 0, bottom: 0, left: -25 }}>
+                <defs>
+                  <linearGradient id="colorWpm" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#34d399" stopOpacity={0.4}/>
+                    <stop offset="95%" stopColor="#34d399" stopOpacity={0}/>
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="4 4" stroke="#334155" vertical={false} opacity={0.5} />
+                <XAxis dataKey="timestamp" tickFormatter={(unixTime) => new Date(unixTime).toLocaleDateString('en-GB', { month: 'short', day: 'numeric' })} stroke="#64748b" tick={{fill: '#94a3b8', fontSize: 12, fontWeight: 500}} axisLine={false} tickLine={false} dy={15} minTickGap={40} />
+                <YAxis stroke="#64748b" tick={{fill: '#94a3b8', fontSize: 12, fontWeight: 500}} axisLine={false} tickLine={false} dx={-10} />
+                <Tooltip content={<CustomChartTooltip />} cursor={{ stroke: '#34d399', strokeWidth: 1.5, strokeDasharray: '4 4' }} />
+                <Area type="monotone" dataKey="displayWpm" stroke="#34d399" strokeWidth={2.5} fillOpacity={1} fill="url(#colorWpm)" activeDot={{ r: 6, fill: '#0B1120', stroke: '#34d399', strokeWidth: 2 }} />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+             <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 font-medium">
+                <Target size={32} className="mb-3 opacity-20" />
+                <p>No tests found for {chartMode} {chartSetting !== 'all' ? `(${chartSetting})` : ''}</p>
+             </div>
+          )}
+        </div>
+      </div>
+
+      {/* --- RECENT TESTS LIST --- */}
+      <div className="bg-slate-800/40 border border-slate-700/50 rounded-3xl overflow-hidden shadow-sm">
+        <div className="bg-slate-800/60 p-6 border-b border-slate-700/50 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <List size={20} className="text-emerald-400"/>
+            <h2 className="text-base font-bold text-white">Recent Tests</h2>
+          </div>
+          <span className="text-sm font-medium text-slate-400 bg-slate-800 px-3 py-1 rounded-full border border-slate-700">Showing {displayedLogs.length} of {totalTests}</span>
+        </div>
+        
+        <div className="divide-y divide-slate-700/50">
           {displayedLogs.map((test, idx) => {
-            const durationStr = test.testDuration ? `${Math.round(test.testDuration)}s` : '-';
-            const wordsCount = test.testDuration ? Math.round((test.wpm * test.testDuration) / 60) : (test.mode === 'words' ? test.mode2 : '-');
-            const consistencyStr = test.consistency ? `${test.consistency}%` : '-';
+            const durationStr = test.testDuration ? `${formatRounded(test.testDuration)}s` : '-';
+            const wordsCount = test.testDuration ? formatRounded((test.wpm * test.testDuration) / 60) : (test.mode === 'words' ? test.mode2 : '-');
             const modeSettings = test.mode2 ? ` [${test.mode2}]` : '';
 
             return (
-              <div key={idx} className="p-4 flex flex-col xl:flex-row xl:items-center justify-between hover:bg-cyan-950/30 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg border-l-2 border-transparent hover:border-cyan-500 gap-4 cursor-default">
+              <div key={idx} className="p-5 flex flex-col xl:flex-row xl:items-center justify-between hover:bg-slate-800/80 transition-all duration-200 border-l-4 border-transparent hover:border-emerald-400 gap-4">
                 <div className="flex items-center gap-3">
-                  <Clock size={16} className="text-cyan-800 hidden sm:block" />
-                  <span className="text-cyan-100 text-xs sm:text-sm whitespace-nowrap">
+                  <div className="bg-slate-800 p-2 rounded-xl hidden sm:block">
+                    <Keyboard size={16} className="text-emerald-500" />
+                  </div>
+                  <span className="text-slate-300 font-medium text-sm">
                     {new Date(test.timestamp).toLocaleString('en-GB', { 
-                      day: '2-digit', month: '2-digit', year: 'numeric', 
+                      day: 'numeric', month: 'short', year: 'numeric', 
                       hour: '2-digit', minute:'2-digit' 
                     })}
                   </span>
                 </div>
                 
-                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center xl:justify-end gap-x-4 gap-y-2 text-[11px] sm:text-sm">
-                  <span className="text-cyan-700 tracking-wider">MODE: <span className="text-cyan-400">{test.mode || 'N/A'}{modeSettings}</span></span>
-                  <span className="text-cyan-700 tracking-wider">DUR: <span className="text-cyan-400">{durationStr}</span></span>
-                  <span className="text-cyan-700 tracking-wider">WORDS: <span className="text-cyan-400">{wordsCount}</span></span>
-                  <span className="text-cyan-700 tracking-wider">CON: <span className="text-cyan-400">{consistencyStr}</span></span>
-                  <span className="text-cyan-700 tracking-wider">ACC: <span className="text-cyan-400">{test.acc}%</span></span>
-                  <span className="text-cyan-700 tracking-wider">WPM: <span className="text-white font-bold">{test.wpm}</span></span>
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center xl:justify-end gap-x-6 gap-y-3 text-sm">
+                  <span className="text-slate-400 font-medium">Mode: <span className="text-slate-200">{test.mode || 'N/A'}{modeSettings}</span></span>
+                  <span className="text-slate-400 font-medium">Duration: <span className="text-slate-200">{durationStr}</span></span>
+                  <span className="text-slate-400 font-medium">Words: <span className="text-slate-200">{wordsCount}</span></span>
+                  
+                  <span className="text-slate-400 font-medium">Consistency: <span className="text-slate-200 cursor-help" title={`${formatExact(test.consistency)}%`}>{formatRounded(test.consistency)}%</span></span>
+                  <span className="text-slate-400 font-medium">Accuracy: <span className="text-slate-200 cursor-help" title={`${formatExact(test.acc)}%`}>{formatRounded(test.acc)}%</span></span>
+                  
+                  <span className="text-slate-400 font-medium bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700">
+                    Speed: <span className="text-emerald-400 text-base font-bold ml-1 cursor-help" title={`${formatExact(test.wpm)} wpm`}>{formatRounded(test.wpm)}</span>
+                  </span>
                 </div>
               </div>
             );
@@ -444,13 +791,30 @@ function App() {
         {visibleLogs < history.length && (
           <button 
             onClick={() => setVisibleLogs(prev => prev + 10)}
-            className="w-full p-4 text-cyan-600 hover:text-cyan-300 hover:bg-cyan-900/40 flex items-center justify-center gap-2 transition-all duration-300 font-semibold tracking-widest text-xs border-t border-cyan-900/50"
+            className="w-full p-5 text-slate-300 hover:text-white hover:bg-slate-700/50 flex items-center justify-center gap-2 transition-all duration-300 font-medium text-sm border-t border-slate-700/50"
           >
-            LOAD_MORE_LOGS <ChevronDown size={16} className="animate-bounce" />
+            Load More Tests <ChevronDown size={18} className="text-emerald-400" />
           </button>
         )}
       </div>
 
+    </div>
+  );
+}
+
+function StatCard({ title, icon: Icon, value, exactStr, unit, footer, colSpan = "" }) {
+  return (
+    <div className={`bg-slate-800/40 border border-slate-700/50 p-6 rounded-3xl flex flex-col h-full hover:bg-slate-800/60 transition-colors shadow-sm ${colSpan}`}>
+      <h2 className="text-sm font-semibold text-slate-400 flex items-center gap-2 mb-4">
+        <Icon size={18} className="text-emerald-400" /> {title}
+      </h2>
+      <div className="flex items-baseline gap-2 group w-fit cursor-help" title={exactStr}>
+        <p className="text-4xl lg:text-5xl font-extrabold text-white tracking-tight leading-none">{value}</p>
+        {unit && <span className="text-emerald-400 font-semibold text-sm">{unit}</span>}
+      </div>
+      <div className="mt-auto pt-6 border-t border-slate-700/50 min-h-[70px] flex items-center">
+        {footer ? footer : <span className="text-transparent select-none">-</span>}
+      </div>
     </div>
   );
 }
